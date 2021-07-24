@@ -15,6 +15,8 @@ class StubApplicationDelegate: ApplicationDelegate {
     var processIdentifier: pid_t!
     var bundleIdentifier: String?
 
+    var axUIElement: UIElement? = nil
+
     var stateDelegate: StateDelegate? = StubStateDelegate()
 
     var knownWindows: [WindowDelegate] = []

@@ -7,6 +7,8 @@ import PromiseKit
 public final class Application {
     internal let delegate: ApplicationDelegate
 
+    public var uiElement: UIElement? { return delegate.axUIElement }
+
     // An Application holds a strong reference to the State (and therefore the StateDelegate).
     // It should not be held internally by delegates, or it would create a reference cycle.
     internal var state_: State!
@@ -78,6 +80,8 @@ protocol ApplicationDelegate: class {
     var bundleIdentifier: String? { get }
     var bundleURL: URL? { get }
 
+    var axUIElement: UIElement? { get }
+
     var stateDelegate: StateDelegate? { get }
 
     var knownWindows: [WindowDelegate] { get }
@@ -103,6 +107,8 @@ final class OSXApplicationDelegate<
     where Observer.UIElement == UIElement, ApplicationElement.UIElement == UIElement {
     typealias Object = Application
     typealias WinDelegate = OSXWindowDelegate<UIElement, ApplicationElement, Observer>
+
+    var axUIElement: AXSwift.UIElement? { return axElement as? AXSwift.UIElement }
 
     weak var stateDelegate: StateDelegate?
     fileprivate weak var notifier: EventNotifier?
