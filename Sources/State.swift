@@ -1,13 +1,21 @@
 import AXSwift
+import Cocoa
 import PromiseKit
 
 /// Initializes a new Swindler state and returns it in a Promise.
 public func initialize(notifier: EventNotifier? = nil) -> Promise<State> {
-
-    return OSXStateDelegate<AXSwift.UIElement, AXSwift.Application, AXSwift.Observer>.initialize(
-        appObserver: ApplicationObserver(),
-        screens: OSXSystemScreenDelegate(),
-        notifier: notifier
+    let notifier = notifier ?? SimpleEventNotifier()
+    let ssd = OSXSystemScreenDelegate(notifier)
+    return OSXStateDelegate<
+        AXSwift.UIElement,
+        AXSwift.Application,
+        AXSwift.Observer,
+        ApplicationObserver
+    >.initialize(
+        notifier,
+        ApplicationObserver(),
+        ssd,
+        OSXSpaceObserver(notifier, ssd, OSXSystemSpaceTracker())
     ).map { delegate in
        State(delegate: delegate)
     }
@@ -43,6 +51,11 @@ public final class State {
         return delegate.systemScreens.screens.map {Screen(delegate: $0)}
     }
 
+    /// The main screen, if any.
+    public var mainScreen: Screen? {
+        return delegate.systemScreens.main.map {Screen(delegate: $0)}
+    }
+
     /// Calls `handler` when the specified `Event` occurs.
     public func on<Event: EventType>(_ handler: @escaping (Event) -> Void) {
         delegate.notifier.on(handler)
@@ -54,7 +67,7 @@ public final class State {
 //
 // Our delegates differ from most Apple API delegates in that they are internal and are critical to
 // the functioning of the class, so they are not held with weak references.
-protocol StateDelegate: class {
+protocol StateDelegate: AnyObject {
     var runningApplications: [ApplicationDelegate] { get }
     var frontmostApplication: WriteableProperty<OfOptionalType<Application>>! { get }
     var knownWindows: [WindowDelegate] { get }
@@ -71,7 +84,12 @@ protocol ApplicationObserverType {
     func onFrontmostApplicationChanged(_ handler: @escaping () -> Void)
     func onApplicationLaunched(_ handler: @escaping (pid_t) -> Void)
     func onApplicationTerminated(_ handler: @escaping (pid_t) -> Void)
+
     func makeApplicationFrontmost(_ pid: pid_t) throws
+
+    associatedtype ApplicationElement: ApplicationElementType
+    func allApplications() -> [ApplicationElement]
+    func appElement(forProcessID processID: pid_t) -> ApplicationElement?
 }
 
 struct ApplicationObserver: ApplicationObserverType {
@@ -146,18 +164,39 @@ struct ApplicationObserver: ApplicationObserverType {
             log.debug("Failed to activate application \(app), it probably quit")
         }
     }
+
+    typealias ApplicationElement = AXSwift.Application
+
+    func allApplications() -> [ApplicationElement] {
+        AXSwift.Application.all()
+    }
+
+    func appElement(forProcessID processID: pid_t) -> ApplicationElement? {
+        return AXSwift.Application(forProcessID: processID)
+    }
 }
 
 /// Implements StateDelegate using the AXUIElement API.
 final class OSXStateDelegate<
-    UIElement, ApplicationElement: ApplicationElementType, Observer: ObserverType
->: StateDelegate
-    where Observer.UIElement == UIElement, ApplicationElement.UIElement == UIElement {
+    UIElement,
+    ApplicationElement,
+    Observer: ObserverType,
+    ApplicationObserver: ApplicationObserverType
+>: StateDelegate where
+    Observer.UIElement == UIElement,
+    ApplicationElement.UIElement == UIElement,
+    ApplicationObserver.ApplicationElement == ApplicationElement
+{
     typealias WinDelegate = OSXWindowDelegate<UIElement, ApplicationElement, Observer>
     typealias AppDelegate = OSXApplicationDelegate<UIElement, ApplicationElement, Observer>
 
-    fileprivate var applicationsByPID: [pid_t: AppDelegate] = [:]
+    private var applicationsByPID: [pid_t: AppDelegate] = [:]
+
+    // This should be the only strong reference to EventNotifier.
     var notifier: EventNotifier
+
+    fileprivate var appObserver: ApplicationObserver
+    fileprivate var spaceObserver: OSXSpaceObserver
 
     // For convenience/readability.
     fileprivate var applications: Dictionary<pid_t, AppDelegate>.Values {
@@ -173,34 +212,40 @@ final class OSXStateDelegate<
     }
     var systemScreens: SystemScreenDelegate
 
+    var spaceIds: [Int]!
+
     fileprivate var initialized: Promise<Void>!
 
     // TODO: retry instead of ignoring an app/window when timeouts are encountered during
     // initialization?
 
-    static func initialize<S: SystemScreenDelegate>(
-        appObserver: ApplicationObserverType,
-        screens: S,
-        notifier: EventNotifier? = nil
+    static func initialize<Screens: SystemScreenDelegate>(
+        _ notifier: EventNotifier,
+        _ appObserver: ApplicationObserver,
+        _ screens: Screens,
+        _ spaces: OSXSpaceObserver
     ) -> Promise<OSXStateDelegate> {
         return firstly { () -> Promise<OSXStateDelegate> in
-            let delegate = OSXStateDelegate(appObserver: appObserver, screens: screens, notifier: notifier)
+            let delegate = OSXStateDelegate(notifier, appObserver, screens, spaces)
             return delegate.initialized.map { delegate }
         }
     }
 
     // TODO make private
-    init<S: SystemScreenDelegate>(appObserver: ApplicationObserverType, screens ssd: S, notifier: EventNotifier? = nil) {
+    init<Screens: SystemScreenDelegate>(
+        _ notifier: EventNotifier,
+        _ appObserver: ApplicationObserver,
+        _ screens: Screens,
+        _ spaces: OSXSpaceObserver
+    ) {
         log.debug("Initializing Swindler")
 
-        self.notifier = notifier ?? SimpleEventNotifier()
-        systemScreens = ssd
+        self.notifier = notifier
+        systemScreens = screens
+        self.appObserver = appObserver
+        spaceObserver = spaces
 
-        ssd.onScreenLayoutChanged { event in
-            self.notifier.notify(event)
-        }
-
-        let appPromises = ApplicationElement.all().map { appElement in
+        let appPromises = appObserver.allApplications().map { appElement in
             watchApplication(appElement: appElement)
             .asVoid()
             .recover { error -> Void in
@@ -225,6 +270,30 @@ final class OSXStateDelegate<
         appObserver.onFrontmostApplicationChanged(frontmostApplication.issueRefresh)
         appObserver.onApplicationLaunched(onApplicationLaunch)
         appObserver.onApplicationTerminated(onApplicationTerminate)
+
+        notifier.on { [weak self] (event: SpaceWillChangeEvent) in
+            guard let self = self else { return }
+            log.info("Space changed: \(event.ids)")
+            self.spaceIds = event.ids
+
+            for (idx, screen) in self.systemScreens.screens.enumerated() {
+                screen.spaceId = event.ids[idx]
+            }
+
+            let updateWindows = self.applications.map { app in app.onSpaceChanged() }
+            when(resolved: updateWindows).done { _ in
+                // The space may have changed again in the meantime. Make sure
+                // we only emit events consistent with the current state.
+                // TODO needs a test
+                if event.ids == self.spaceIds {
+                    log.notice("Known windows updated")
+                    self.notifier.notify(SpaceDidChangeEvent(external: true, ids: event.ids))
+                }
+            }.recover { error in
+                log.error("Couldn't update window list after space change: \(error)")
+            }
+        }
+        spaces.emitSpaceWillChangeEvent()
 
         // Must not allow frontmostApplication to initialize until the observer is in place.
         when(fulfilled: appPromises)
@@ -264,7 +333,7 @@ final class OSXStateDelegate<
                 let bundleID = pid.flatMap { NSRunningApplication(processIdentifier: $0) }
                     .flatMap { $0.bundleIdentifier }
                 let pidString = (pid == nil) ? "??" : String(pid!)
-                log.notice("Could not watch application \(bundleID ?? "") (pid=\(pidString)): "
+                log.trace("Could not watch application \(bundleID ?? "") (pid=\(pidString)): "
                          + String(describing: error))
                 throw error
             }
@@ -273,17 +342,23 @@ final class OSXStateDelegate<
 
 extension OSXStateDelegate {
     fileprivate func onApplicationLaunch(_ pid: pid_t) {
-        guard let appElement = ApplicationElement(forProcessID: pid) else {
+        guard let appElement = appObserver.appElement(forProcessID: pid) else {
             return
         }
-        watchApplication(appElement: appElement).done { appDelegate in
+        addAppElement(appElement).catch { err in
+            log.error("Error while watching new application: \(String(describing: err))")
+        }
+    }
+
+    // Also used by FakeSwindler.
+    internal func addAppElement(_ appElement: ApplicationElement) -> Promise<AppDelegate> {
+        watchApplication(appElement: appElement).map { appDelegate in
             self.notifier.notify(ApplicationLaunchedEvent(
                 external: true,
                 application: Application(delegate: appDelegate, stateDelegate: self)
             ))
             self.frontmostApplication.refresh()
-        }.catch { err in
-            log.error("Error while watching new application: \(String(describing: err))")
+            return appDelegate
         }
     }
 
@@ -325,7 +400,7 @@ extension OSXStateDelegate: PropertyNotifier {
 
 // MARK: PropertyDelegates
 
-protocol AppFinder: class {
+protocol AppFinder: AnyObject {
     func findAppByPID(_ pid: pid_t) -> Application?
 }
 extension OSXStateDelegate: AppFinder {
@@ -335,13 +410,15 @@ extension OSXStateDelegate: AppFinder {
     }
 }
 
-private final class FrontmostApplicationPropertyDelegate: PropertyDelegate {
+private final class FrontmostApplicationPropertyDelegate<
+    ApplicationObserver: ApplicationObserverType
+>: PropertyDelegate {
     typealias T = Application
 
     weak var appFinder: AppFinder?
-    let appObserver: ApplicationObserverType
+    let appObserver: ApplicationObserver
     let initPromise: Promise<Void>
-    init(appFinder: AppFinder, appObserver: ApplicationObserverType, initPromise: Promise<Void>) {
+    init(appFinder: AppFinder, appObserver: ApplicationObserver, initPromise: Promise<Void>) {
         self.appFinder = appFinder
         self.appObserver = appObserver
         self.initPromise = initPromise

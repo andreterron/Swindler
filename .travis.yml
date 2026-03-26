@@ -1,13 +1,14 @@
 language: objective-c
-cache: cocoapods
-install: pod install || pod install --repo-update
+osx_image: xcode12.5
 
 xcode_workspace: Swindler.xcworkspace
 xcode_scheme: Swindler
 
 script:
-  - xcodebuild -workspace Swindler.xcworkspace -scheme Swindler build test
-  - xcodebuild -workspace Swindler.xcworkspace -scheme SwindlerExample build
+  - swift test
+  - swift build --target SwindlerExample
+env:
+  - SWIFT_VERSION=5.1
 
 deploy:
   - provider: script
@@ -15,4 +16,4 @@ deploy:
     skip_cleanup: true
     on:
         all_branches: true
-        condition: '"$TRAVIS_BRANCH" == "master" || "$TRAVIS_TAG" != ""'
+        condition: '"$TRAVIS_BRANCH" == "master" || "$TRAVIS_BRANCH" == "main" || "$TRAVIS_TAG" != ""'

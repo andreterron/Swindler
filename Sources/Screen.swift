@@ -1,3 +1,4 @@
+import Cocoa
 import PromiseKit
 
 // MARK: - Screen
@@ -18,18 +19,29 @@ public final class Screen: Equatable, CustomDebugStringConvertible {
     /// The frame defining the screen boundaries in global coordinates, excluding the menu bar and
     /// dock.
     public var applicationFrame: CGRect { return delegate.applicationFrame }
+
+    /// An integer uniquely representing the current space on this screen.
+    public var spaceId: Int { delegate.spaceId ?? 0 }
 }
 public func ==(lhs: Screen, rhs: Screen) -> Bool {
     return lhs.delegate.equalTo(rhs.delegate)
 }
 
-protocol SystemScreenDelegate {
+extension Screen: Hashable {
+    public func hash(into hasher: inout Hasher) {
+        delegate.hash(into: &hasher)
+    }
+}
+
+protocol SystemScreenDelegate: AnyObject {
     var lock_: NSLock { get }
     var screens_: [ScreenDelegate] { get }
 
+    var main: ScreenDelegate? { get }
+
     var maxY: CGFloat { get }
 
-    func onScreenLayoutChanged(_ handler: @escaping (ScreenLayoutChangedEvent) -> Void)
+    func delegateForNative(screen: NSScreen) -> ScreenDelegate?
 }
 
 extension SystemScreenDelegate {
@@ -52,14 +64,17 @@ func calculateMaxY(_ screens: [ScreenDelegate]) -> CGFloat {
     return maxY
 }
 
-protocol ScreenDelegate: class, CustomDebugStringConvertible {
+protocol ScreenDelegate: AnyObject, CustomDebugStringConvertible {
     var frame: CGRect { get }
     var applicationFrame: CGRect { get }
+    var native: NSScreen? { get }
+    var spaceId: Int? { get set }
 
     func equalTo(_ other: ScreenDelegate) -> Bool
+    func hash(into hasher: inout Hasher)
 }
 
-struct FakeSystemScreenDelegate: SystemScreenDelegate {
+class FakeSystemScreenDelegate: SystemScreenDelegate {
     typealias Delegate = FakeScreenDelegate
 
     var lock_: NSLock
@@ -80,22 +95,33 @@ struct FakeSystemScreenDelegate: SystemScreenDelegate {
         }
     }
 
+    func delegateForNative(screen: NSScreen) -> ScreenDelegate? {
+        nil
+    }
+
+    var main: ScreenDelegate?
+
     init(screens: [ScreenDelegate]) {
         lock_ = NSLock()
         screens_ = screens
+        main = screens.first
     }
 }
 
 final class FakeScreenDelegate: ScreenDelegate {
     let frame: CGRect
     let applicationFrame: CGRect
+    var spaceId: Int?
 
     init(frame: CGRect, applicationFrame: CGRect) {
         self.frame = frame
         self.applicationFrame = applicationFrame
     }
 
-    func equalTo(_ other: ScreenDelegate) -> Bool { return false }
+    var native: NSScreen? { nil }
+
+    func equalTo(_ other: ScreenDelegate) -> Bool { self === other }
+    func hash(into _: inout Hasher) {}
 
     var debugDescription: String {
         return "FakeScreen(frame: \(frame), applicationFrame: \(applicationFrame))"
@@ -137,10 +163,11 @@ class OSXSystemScreenDelegate: SystemScreenDelegate {
     var lock_: NSLock
     var screens_: [ScreenDelegate]
     var delegates: [Delegate]
+    weak var notifier: EventNotifier?
+    var main: ScreenDelegate? { NSScreen.main.flatMap(delegateForNative) }
 
-    private var handler: ((ScreenLayoutChangedEvent) -> Void)?
-
-    init() {
+    init(_ notifier: EventNotifier) {
+        self.notifier = notifier
         lock_ = NSLock()
         delegates = createDelegates()
         screens_ = delegates.map{ $0 as ScreenDelegate }
@@ -149,13 +176,14 @@ class OSXSystemScreenDelegate: SystemScreenDelegate {
             forName: NSApplication.didChangeScreenParametersNotification,
             object: NSApplication.shared,
             queue: OperationQueue.main
-        ) { _ in
-            self.handleScreenLayoutChange()
+        ) { [weak self] _ in
+            self?.handleScreenLayoutChange()
         }
     }
 
-    func onScreenLayoutChanged(_ handler: @escaping (ScreenLayoutChangedEvent) -> Void) {
-        self.handler = handler
+    func delegateForNative(screen: NSScreen) -> ScreenDelegate? {
+        let displayID = numberForScreen(screen)
+        return delegates.first { $0.directDisplayID == displayID }
     }
 
     private func handleScreenLayoutChange() {
@@ -172,7 +200,7 @@ class OSXSystemScreenDelegate: SystemScreenDelegate {
             screens_ = newScreens.map{ $0 as ScreenDelegate }
         }
 
-        handler?(event)
+        notifier?.notify(event)
     }
 }
 
@@ -225,6 +253,7 @@ private let kNSScreenNumber = "NSScreenNumber"
 
 final class OSXScreenDelegate<NSScreenT: NSScreenType>: ScreenDelegate {
     fileprivate let nsScreen: NSScreenT
+    var spaceId: Int?
 
     // This ID is guaranteed to stay the same for any given display. NSScreen equality checks can
     // fail if the display switches graphics cards.
@@ -242,6 +271,9 @@ final class OSXScreenDelegate<NSScreenT: NSScreenType>: ScreenDelegate {
         }
         return other.directDisplayID == directDisplayID
     }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(directDisplayID)
+    }
 
     lazy var displayName: String = { self.nsScreen.displayName }()
 
@@ -254,9 +286,8 @@ final class OSXScreenDelegate<NSScreenT: NSScreenType>: ScreenDelegate {
     let frame: CGRect
 
     var applicationFrame: CGRect { return nsScreen.visibleFrame }
-}
 
-extension OSXScreenDelegate {
+    var native: NSScreen? { nsScreen as? NSScreen }
 }
 
 private func numberForScreen<NSScreenT: NSScreenType>(_ nsScreen: NSScreenT) -> CGDirectDisplayID {

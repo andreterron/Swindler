@@ -10,21 +10,29 @@
 // TODO: Document API
 
 import AXSwift
+import Cocoa
 import PromiseKit
 
 fileprivate typealias AppElement = EmittingTestApplicationElement
 
 public class FakeState {
     fileprivate typealias Delegate =
-        OSXStateDelegate<TestUIElement, AppElement, FakeObserver>
+        OSXStateDelegate<TestUIElement, AppElement, FakeObserver, FakeApplicationObserver>
 
     public static func initialize(screens: [FakeScreen] = [FakeScreen()]) -> Promise<FakeState> {
+        let notifier = SimpleEventNotifier()
         let appObserver = FakeApplicationObserver()
-        let screens = FakeSystemScreenDelegate(screens: screens.map{ $0.delegate })
+        let ssd = FakeSystemScreenDelegate(screens: screens.map{ $0.delegate })
+        let sst = FakeSystemSpaceTracker()
+        let spaceObserver = OSXSpaceObserver(notifier, ssd, sst)
         return firstly {
-            Delegate.initialize(appObserver: appObserver, screens: screens)
+            Delegate.initialize(notifier, appObserver, ssd, spaceObserver)
         }.map { delegate in
-            FakeState(delegate, appObserver)
+            let state = FakeState(delegate, appObserver, sst, spaceObserver, ssd)
+            for screen in screens {
+                screen.state = state
+            }
+            return state
         }
     }
 
@@ -33,7 +41,7 @@ public class FakeState {
     public var frontmostApplication: FakeApplication? {
         get {
             guard let pid = appObserver.frontmostApplicationPID else { return nil }
-            guard let elem = try! AppElement.all().first(where: { try $0.pid() == pid }) else {
+            guard let elem = appObserver.appElement(forProcessID: pid) else {
                 return nil
             }
             return Optional(elem.companion as! FakeApplication)
@@ -43,36 +51,69 @@ public class FakeState {
         }
     }
 
+    public var newSpaceId: Int {
+        spaceTracker.nextSpaceId
+    }
+
+    public var mainScreen: FakeScreen? {
+        get {
+            guard let delegate = ssd.main else { return nil }
+            return FakeScreen(delegate as! FakeScreenDelegate, self)
+        }
+        set {
+            ssd.main = newValue?.delegate
+        }
+    }
+
     fileprivate var delegate: Delegate
     var appObserver: FakeApplicationObserver
+    var spaceTracker: FakeSystemSpaceTracker
+    var spaceObserver: OSXSpaceObserver
+    var ssd: FakeSystemScreenDelegate
 
-    private init(_ delegate: Delegate, _ appObserver: FakeApplicationObserver) {
+    private init(
+        _ delegate: Delegate,
+        _ appObserver: FakeApplicationObserver,
+        _ spaceTracker: FakeSystemSpaceTracker,
+        _ spaceObserver: OSXSpaceObserver,
+        _ ssd: FakeSystemScreenDelegate
+    ) {
         self.state = State(delegate: delegate)
         self.delegate = delegate
         self.appObserver = appObserver
+        self.spaceTracker = spaceTracker
+        self.spaceObserver = spaceObserver
+        self.ssd = ssd
     }
 }
 
-/*
 public struct FakeApplicationBuilder {
     private var app: FakeApplication
 
-    func setProcessid(_ pid: pid_t) -> FakeApplicationBuilder {
-        app.processid = pid
-        return self
+    public init(parent: FakeState) {
+        app = FakeApplication(parent: parent)
     }
-    func setBundleid(_ bundleID: String?) -> FakeApplicationBuilder {
-        app.bundleid = bundleID
-        return self
-    }
-    func setHidden(_ hidden: Bool) -> FakeApplicationBuilder { app.hidden = hidden; return self }
 
-    func build() -> FakeApplication {
-        // TODO do registration, event firing
-        return app
+    public func setProcessId(_ pid: pid_t) -> FakeApplicationBuilder {
+        app.processId = pid
+        return self
+    }
+    public func setBundleId(_ bundleId: String?) -> FakeApplicationBuilder {
+        app.bundleId = bundleId
+        return self
+    }
+    public func setHidden(_ hidden: Bool) -> FakeApplicationBuilder {
+        app.isHidden = hidden
+        return self
+    }
+
+    public func build() -> Promise<FakeApplication> {
+        return app.parent.delegate.addAppElement(app.element).map { delegate in
+            self.app.delegate = delegate
+            return self.app
+        }
     }
 }
- */
 
 public class FakeApplication {
     fileprivate typealias Delegate =
@@ -120,15 +161,14 @@ public class FakeApplication {
 
     fileprivate var delegate: Delegate!
 
-    public init(parent: FakeState) {
+    fileprivate init(parent: FakeState) {
         self.parent = parent
         element = AppElement()
+        parent.appObserver.allApps.append(element)
         processId = element.processID
         isHidden = false
-        delegate = try! Delegate(element, parent.delegate, parent.delegate.notifier)
 
         element.companion = self
-        parent.appObserver.launch(processId)
     }
 
     public func createWindow() -> FakeWindowBuilder {
@@ -245,6 +285,21 @@ public class FakeScreen {
             return Screen(delegate: delegate)
         }
     }
+    weak var state: FakeState?
+    public var spaceId: Int? {
+        get { delegate.spaceId }
+        set {
+            var visible = state!.spaceTracker.visible
+            let idx = state!.ssd.screens.firstIndex(where: { $0.equalTo(delegate) })!
+            visible[idx] = newValue!
+            state!.delegate.notifier.notify(SpaceWillChangeEvent(external: true, ids: visible))
+        }
+    }
+
+    init(_ delegate: FakeScreenDelegate, _ state: FakeState) {
+        self.delegate = delegate
+        self.state = state
+    }
 
     public init(frame: CGRect, applicationFrame: CGRect) {
         delegate = FakeScreenDelegate(frame: frame, applicationFrame: applicationFrame)
@@ -266,7 +321,7 @@ public class FakeScreen {
     let delegate: FakeScreenDelegate
 }
 
-protocol TestObject: class {
+protocol TestObject: AnyObject {
     var isValid: Bool { get }
 }
 
@@ -294,7 +349,7 @@ class TestPropertyDelegate<T: Equatable, Object: TestObject>: PropertyDelegate {
     func readValue() throws -> T? {
         guard let object = object, object.isValid else {
             // TODO make cause optional
-            throw PropertyError.invalidObject(cause: AXSwift.AXError.invalidUIElement)
+            throw PropertyError.invalidObject(cause: AXError.invalidUIElement)
         }
         return getter(object)
     }
@@ -302,7 +357,7 @@ class TestPropertyDelegate<T: Equatable, Object: TestObject>: PropertyDelegate {
     func writeValue(_ newValue: T) throws {
         guard let object = object, object.isValid else {
             // TODO make cause optional
-            throw PropertyError.invalidObject(cause: AXSwift.AXError.invalidUIElement)
+            throw PropertyError.invalidObject(cause: AXError.invalidUIElement)
         }
         setter(object, newValue)
     }

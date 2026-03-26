@@ -1,3 +1,4 @@
+import Cocoa
 import Quick
 import Nimble
 
@@ -18,7 +19,6 @@ class OSXWindowDelegateInitializeSpec: QuickSpec {
 
         var windowElement: TestWindowElement!
         beforeEach {
-            TestApplicationElement.allApps = []
             windowElement = TestWindowElement(forApp: TestApplicationElement())
         }
 
@@ -151,14 +151,12 @@ class OSXWindowDelegateNotificationSpec: QuickSpec {
                 appElement.windows.append(windowElement)
             }
 
-            var observer: AdversaryObserver!
             func initialize() -> Promise<WinDelegate> {
                 return AppDelegate
                     .initialize(axElement: appElement,
                                 stateDelegate: StubStateDelegate(),
                                 notifier: TestNotifier())
                     .map { appDelegate -> WinDelegate in
-                        observer = appDelegate.observer
                         guard let winDelegate = appDelegate.knownWindows.first
                                                 as! WinDelegate? else {
                             throw TestError("Window delegate was not initialized by application "
@@ -168,7 +166,7 @@ class OSXWindowDelegateNotificationSpec: QuickSpec {
                     }
             }
 
-            xcontext("when a property value changes right before observing it") {
+            xcontext("when a property value changes right before observing it", flags: [:]) {
                 it("is read correctly") { () -> Promise<Void> in
                     windowElement.attrs[.minimized] = false
 
@@ -182,7 +180,7 @@ class OSXWindowDelegateNotificationSpec: QuickSpec {
                 }
             }
 
-            xcontext("when a property value changes right after observing it") {
+            xcontext("when a property value changes right after observing it", flags: [:]) {
                 // The difference between a property changing before or after observing is simply
                 // whether an event is emitted or not.
                 it("is updated correctly") { () -> Promise<Void> in
@@ -201,7 +199,7 @@ class OSXWindowDelegateNotificationSpec: QuickSpec {
                 }
             }
 
-            xcontext("when a property value changes right after reading it") {
+            xcontext("when a property value changes right after reading it", flags: [:]) {
                 it("is updated correctly") { () -> Promise<Void> in
                     windowElement.attrs[.minimized] = false
 

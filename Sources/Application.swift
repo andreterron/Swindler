@@ -1,4 +1,5 @@
 import AXSwift
+import Cocoa
 import PromiseKit
 
 // MARK: - Application
@@ -75,7 +76,7 @@ extension Application: CustomStringConvertible {
     }
 }
 
-protocol ApplicationDelegate: class {
+protocol ApplicationDelegate: AnyObject {
     var processIdentifier: pid_t! { get }
     var bundleIdentifier: String? { get }
     var bundleURL: URL? { get }
@@ -152,7 +153,7 @@ final class OSXApplicationDelegate<
         }
     }
 
-    init(_ axElement: ApplicationElement,
+    private init(_ axElement: ApplicationElement,
          _ stateDelegate: StateDelegate,
          _ notifier: EventNotifier) throws {
         // TODO: filter out applications by activation policy
@@ -245,6 +246,15 @@ final class OSXApplicationDelegate<
         }
     }
 
+    func onSpaceChanged() -> Promise<Void> {
+        return fetchWindows(after: .value(())).then { _ in
+            return when(resolved: [
+                self.mainWindow.refresh().asVoid(),
+                self.focusedWindow.refresh().asVoid(),
+            ]).asVoid()
+        }
+    }
+
     /// Called during initialization to fetch a list of window elements and initialize window
     /// delegates for them.
     fileprivate func fetchWindows(after promise: Promise<Void>) -> Promise<Void> {
@@ -277,6 +287,8 @@ final class OSXApplicationDelegate<
         }
     }
 
+    var initializingWindows: [(UIElement, Promise<WinDelegate?>)] = []
+
     /// Initializes an OSXWindowDelegate for the given axElement and adds it to `windows`, then
     /// calls newWindowHandler handlers for that window, if any. If the window has already been
     /// added, does nothing, and the returned promise resolves to nil.
@@ -285,13 +297,24 @@ final class OSXApplicationDelegate<
         guard let systemScreens = stateDelegate?.systemScreens else {
             return .value(nil)
         }
-        return WinDelegate.initialize(
+        // Defer to the existing promise if the window is being initialized.
+        if let entry = initializingWindows.first(where: { $0.0 == axElement }) {
+            return entry.1.map({ _ in nil })
+        }
+        // Early return if the element already exists.
+        if self.windows.contains(where: { $0.axElement == axElement }) {
+            return .value(nil)
+        }
+        let promise = WinDelegate.initialize(
             appDelegate: self, notifier: notifier, axElement: axElement, observer: observer,
             systemScreens: systemScreens
         ).map { windowDelegate in
-            // This check needs to happen here, because it's possible (though rare) to call this
-            // method from two different places (fetchWindows and onWindowCreated) before
-            // initialization of either one is complete.
+            self.initializingWindows.removeAll(where: { $0.0 == axElement })
+
+            // This check needs to happen (again) here, because it's possible
+            // (though rare) to call this method from two different places
+            // (fetchWindows and onWindowCreated) before initialization of
+            // either one is complete.
             if self.windows.contains(where: { $0.axElement == axElement }) {
                 return nil
             }
@@ -307,6 +330,8 @@ final class OSXApplicationDelegate<
             self.newWindowHandler.removeAllForUIElement(axElement)
             throw error
         }
+        initializingWindows.append((axElement, promise))
+        return promise
     }
 
     func equalTo(_ rhs: ApplicationDelegate) -> Bool {
@@ -352,10 +377,11 @@ extension OSXApplicationDelegate {
 
     fileprivate func onWindowCreated(_ windowElement: UIElement) {
         addWindowElement(windowElement).catch { error in
-            log.debug("Could not watch window element on \(self): \(error)")
+            log.trace("Could not watch window element on \(self): \(error)")
         }
     }
 
+    // Also used by FakeSwindler.
     internal func addWindowElement(_ windowElement: UIElement) -> Promise<WinDelegate?> {
         return firstly {
             createWindowForElementIfNotExists(windowElement)
@@ -383,7 +409,11 @@ extension OSXApplicationDelegate {
         } else {
             // We don't know about the element that has been passed. Wait until the window is
             // initialized.
-            newWindowHandler.performAfterWindowCreatedForElement(element) { property.refresh() }
+            addWindowElement(element)
+                .done { _ in property.refresh() }
+                .recover { err in
+                    log.error("Error while updating window property: \(err)")
+                }
 
             // In some cases, the element is actually IS the application element, but equality
             // checks inexplicably return false. (This has been observed for Finder.) In this case
@@ -409,7 +439,7 @@ extension OSXApplicationDelegate {
             }
         }.catch { error in
             switch error {
-            case AXSwift.AXError.invalidUIElement:
+            case AXError.invalidUIElement:
                 // The window is already gone.
                 property.refresh()
                 self.newWindowHandler.removeAllForUIElement(element)
@@ -543,7 +573,7 @@ private struct HandlerType<UIElement> {
 // MARK: PropertyDelegates
 
 /// Used by WindowPropertyAdapter to match a UIElement to a Window object.
-protocol WindowFinder: class {
+protocol WindowFinder: AnyObject {
     // This would be more elegantly implemented by passing the list of delegates with every refresh
     // request, but currently we don't have a way of piping that through.
     associatedtype UIElement: UIElementType

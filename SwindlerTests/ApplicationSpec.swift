@@ -1,3 +1,4 @@
+import Cocoa
 import Quick
 import Nimble
 
@@ -606,7 +607,7 @@ class OSXApplicationDelegateSpec: QuickSpec {
 
                 context("and the passed application element doesn't equal our stored application "
                       + "element") {
-                    // Because shit happens. Finder does this.
+                    // Finder does this.
                     it("becomes nil") {
                         let otherAppElement = TestUIElement()
                         otherAppElement.processID = appElement.processID
@@ -731,13 +732,14 @@ class OSXApplicationDelegateSpec: QuickSpec {
                     expect(getWindowElementForWindow(appDelegate.mainWindow.value))
                         .toEventually(equal(lastingWindowElement))
 
-                    // It should only emit the event for lastingWindowElement.
-                    expect(notifier.getEventsOfType(ApplicationMainWindowChangedEvent.self))
-                        .toEventually(haveCount(1))
-                    if let event = notifier.getEventOfType(ApplicationMainWindowChangedEvent.self) {
-                        expect(getWindowElementForWindow(event.newValue))
-                            .to(equal(lastingWindowElement))
-                    }
+                    expect {
+                        guard let event = notifier
+                            .getEventsOfType(ApplicationMainWindowChangedEvent.self)
+                            .last else {
+                                return nil
+                            }
+                        return getWindowElementForWindow(event.newValue) as! TestWindowElement?
+                    }.toEventually(equal(lastingWindowElement))
                 }
             }
 

@@ -2,6 +2,7 @@
 // If a method from AXSwift is needed, it can be added to the corresponding protocol.
 
 import AXSwift
+import Cocoa
 
 /// Protocol that wraps AXSwift.UIElement.
 protocol UIElementType: Equatable {
@@ -36,10 +37,6 @@ extension AXSwift.Observer: ObserverType {
 /// Protocol that wraps AXSwift.Application.
 protocol ApplicationElementType: UIElementType {
     associatedtype UIElement: UIElementType
-
-    init?(forProcessID processID: pid_t)
-
-    static func all() -> [Self]
 
     // Until the Swift type system improves, I don't see a way around this.
     var toElement: UIElement { get }

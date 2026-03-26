@@ -1,3 +1,5 @@
+import Cocoa
+import AXSwift
 import PromiseKit
 @testable import Swindler
 
@@ -6,7 +8,8 @@ class StubStateDelegate: StateDelegate {
     var frontmostApplication: WriteableProperty<OfOptionalType<Swindler.Application>>!
     var knownWindows: [WindowDelegate] = []
     var systemScreens: SystemScreenDelegate { return fakeScreens }
-    var notifier: EventNotifier = EventNotifier()
+    var notifier: EventNotifier = SimpleEventNotifier()
+    var currentSpaceId: [Int] = [0]
 
     var fakeScreens: FakeSystemScreenDelegate = FakeSystemScreenDelegate(screens: [])
 }
@@ -14,8 +17,9 @@ class StubStateDelegate: StateDelegate {
 class StubApplicationDelegate: ApplicationDelegate {
     var processIdentifier: pid_t!
     var bundleIdentifier: String?
+    var bundleURL: URL?
 
-    var axUIElement: UIElement? = nil
+    var axUIElement: AXSwift.UIElement? = nil
 
     var stateDelegate: StateDelegate? = StubStateDelegate()
 
@@ -27,20 +31,23 @@ class StubApplicationDelegate: ApplicationDelegate {
     var isHidden: WriteableProperty<OfType<Bool>>!
 
     func equalTo(_ other: ApplicationDelegate) -> Bool { return self === other }
+    func quit() {}
+    func forceQuit() {}
 }
 
 class StubWindowDelegate: WindowDelegate {
     var isValid: Bool = true
 
-    var axUIElement: UIElement? = nil
+    var axUIElement: AXSwift.UIElement? = nil
 
     var appDelegate: ApplicationDelegate?
 
     var frame: WriteableProperty<OfType<CGRect>>!
     var size: SizeProperty!
-    var title: Property<OfType<String>>!
+    var title: Property<OfDefaultedType<String>>!
     var isMinimized: WriteableProperty<OfType<Bool>>!
     var isFullscreen: WriteableProperty<OfType<Bool>>!
+    var document: String?
 
     let frame_ = StubPropertyDelegate(value: CGRect.zero)
     let position_ = StubPropertyDelegate(value: CGPoint.zero)
@@ -54,11 +61,13 @@ class StubWindowDelegate: WindowDelegate {
     }
 
     func equalTo(_ other: WindowDelegate) -> Bool { return self === other }
+    func close() throws {}
 }
 
 class StubScreenDelegate: ScreenDelegate {
     var frame: CGRect = CGRect.zero
     var applicationFrame: CGRect = CGRect.zero
+    var spaceId: Int?
 
     init() {}
     init(frame: CGRect) {
@@ -68,7 +77,10 @@ class StubScreenDelegate: ScreenDelegate {
 
     var debugDescription: String { return "StubScreenDelegate" }
 
+    var native: NSScreen? { nil }
+
     func equalTo(_ other: ScreenDelegate) -> Bool { return self === other }
+    func hash(into hasher: inout Hasher) {}
 }
 
 class StubPropertyDelegate<T: Equatable>: PropertyDelegate {

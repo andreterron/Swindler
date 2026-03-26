@@ -1,3 +1,5 @@
+import Cocoa
+
 /// The protocol for all event structs.
 ///
 /// Usually not used directly. Used as a bound by `State.on(...)`.
@@ -149,4 +151,23 @@ public struct ScreenLayoutChangedEvent: EventType {
     /// Screens whose frame has changed (moved, resized, or both).
     public let changedScreens: [Screen]
     public let unchangedScreens: [Screen]
+}
+
+/// The space has changed, but we have not yet updated the list of known windows.
+public struct SpaceWillChangeEvent: EventType {
+    public let external: Bool
+    /// For each screen, a unique integer identifying the visible space.
+    public let ids: [Int]
+}
+
+/// The space has changed, and the list of known windows is up to date.
+///
+/// Note that this event may not correspond 1:1 with SpaceWillChangeEvent.
+/// In particular, if the space changes again before the list of known windows
+/// can be updated, SpaceWillChangeEvent will fire twice and this event will
+/// fire only once.
+public struct SpaceDidChangeEvent: EventType {
+    public let external: Bool
+    /// For each screen, a unique integer identifying the visible space.
+    public let ids: [Int]
 }

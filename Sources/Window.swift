@@ -1,4 +1,5 @@
 import AXSwift
+import Cocoa
 import PromiseKit
 
 // MARK: - Window
@@ -64,7 +65,7 @@ public final class Window {
     public var size: WriteableProperty<OfType<CGSize>> { return delegate.size }
 
     /// The window title.
-    public var title: Property<OfType<String>> { return delegate.title }
+    public var title: Property<OfDefaultedType<String>> { return delegate.title }
 
     /// Whether the window is minimized.
     public var isMinimized: WriteableProperty<OfType<Bool>> { return delegate.isMinimized }
@@ -85,10 +86,22 @@ public func ==(lhs: Window, rhs: Window) -> Bool {
 }
 extension Window: Equatable {}
 
+extension Window: Hashable {
+    public func hash(into hasher: inout Hasher) {
+        // We take care never to have duplicate delegates for a window.
+        hasher.combine(Unmanaged.passUnretained(self.delegate as AnyObject).toOpaque())
+    }
+}
+
 extension Window: CustomDebugStringConvertible {
     public var debugDescription: String {
         return "Window(\"\(title.value.truncate(length: 30))\")"
         //+ "app=\(application.bundleIdentifier ?? "<unknown>"))"
+    }
+}
+extension Window: CustomStringConvertible {
+    public var description: String {
+        "\"\(title.value.truncate(length: 30))\""
     }
 }
 
@@ -102,7 +115,11 @@ extension String {
     }
 }
 
-protocol WindowDelegate: class {
+extension String: Defaultable {
+    public static func defaultValue() -> String { "" }
+}
+
+protocol WindowDelegate: AnyObject {
     var isValid: Bool { get }
 
     var axUIElement: UIElement? { get }
@@ -113,7 +130,7 @@ protocol WindowDelegate: class {
 
     var frame: WriteableProperty<OfType<CGRect>>! { get }
     var size: SizeProperty! { get }
-    var title: Property<OfType<String>>! { get }
+    var title: Property<OfDefaultedType<String>>! { get }
     var isMinimized: WriteableProperty<OfType<Bool>>! { get }
     var isFullscreen: WriteableProperty<OfType<Bool>>! { get }
     var document: String? { get }
@@ -147,7 +164,7 @@ where Observer.UIElement == UIElement, ApplicationElement.UIElement == UIElement
 
     var frame: WriteableProperty<OfType<CGRect>>!
     var size: SizeProperty!
-    var title: Property<OfType<String>>!
+    var title: Property<OfDefaultedType<String>>!
     var isMinimized: WriteableProperty<OfType<Bool>>!
     var isFullscreen: WriteableProperty<OfType<Bool>>!
 
